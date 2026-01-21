@@ -4,6 +4,7 @@ extends CanvasLayer
 @onready var pitch_label: Label = $VBoxContainer/PitchLabel
 @onready var aoa_label: Label = $VBoxContainer/AoALabel
 @onready var freq_label: Label = $VBoxContainer/FreqLabel
+@onready var manual_freq_label: Label = $VBoxContainer/ManualFreqLabel
 @onready var lift_ratio_label: Label = $VBoxContainer/LiftRatioLabel
 @onready var foil_depth_label: Label = $VBoxContainer/FoilDepthLabel
 @onready var rider_pos_label: Label = $VBoxContainer/RiderPosLabel
@@ -27,6 +28,7 @@ func _process(_delta: float) -> void:
 	pitch_label.text = "Pitch: %.1f deg" % info.get("pitch_deg", 0.0)
 	aoa_label.text = "AoA: %.1f deg" % info.get("aoa_deg", 0.0)
 	freq_label.text = "Pump Freq: %.2f Hz" % info.get("pump_freq_hz", 0.0)
+	manual_freq_label.text = "Manual: %.2f Hz [8←→9]" % info.get("manual_pump_freq_hz", 0.0)
 	lift_ratio_label.text = "Lift/Weight: %.2f" % info.get("lift_ratio", 0.0)
 	foil_depth_label.text = "Foil Depth: %.2f m" % info.get("foil_depth_m", 0.0)
 

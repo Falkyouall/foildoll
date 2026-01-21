@@ -42,7 +42,7 @@ extends RigidBody3D
 @export var water_density: float = 1025.0        # kg/m³ (saltwater)
 @export var board_volume_m3: float = 0.0198      # 19.8 Liter (Ronix Koal Surface 727)
 @export var rider_body_volume_m3: float = 0.073  # ~73 Liter (75kg Mensch, Dichte ~1.03)
-@export var rider_submerged_fraction: float = 0.85 # 85% des Riders im Wasser bei Deep-Water-Start
+@export var rider_submerged_fraction: float = 1.9 # 85% des Riders im Wasser bei Deep-Water-Start
 
 @export_group("Board Geometry: Ronix Koal Surface 727")
 @export var board_length_m: float = 1.42         # 4'8"
@@ -53,7 +53,7 @@ extends RigidBody3D
 @export var fuselage_length_m: float = 0.39      # 39 cm Fuselage
 
 @export_group("Steering")
-@export var pitch_trim_speed: float = 0.3   # How fast W/S shifts rider base position
+@export var pitch_trim_speed: float = 0.8   # How fast W/S shifts rider base position
 @export var yaw_torque_strength: float = 50.0
 
 # ========================
@@ -72,7 +72,7 @@ enum BoardState { DISPLACEMENT, FOILING }
 var current_state: BoardState = BoardState.DISPLACEMENT
 
 var pump_phase: float = 0.0
-var rider_base_offset_z: float = -0.10  # Base trim: rider slightly back for nose-up tendency
+var rider_base_offset_z: float = -0.30  # Base trim: rider slightly back for nose-up tendency
 var current_rider_offset_z: float = 0.0  # Current rider position for visualization
 
 # Debug info
@@ -90,8 +90,14 @@ const WATER_Y: float = 0.0
 
 # Debug frame counter
 var _frame_count: int = 0
-var _auto_pump_test: bool = true  # Set to false for manual play, true for headless testing
+var _auto_pump_test: bool = false  # Set to false for manual play, true for headless testing
 var _initial_velocity_test: bool = false  # Give initial velocity for testing foil physics
+
+# Manual pump tracking
+var _last_pump_key: String = ""  # "forward" or "back"
+var _last_pump_time: float = 0.0
+var _manual_pump_frequency: float = 0.0  # Calculated from key timing
+var _manual_pump_active: bool = false
 
 # ========================
 # Godot Callbacks
@@ -184,12 +190,14 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	# ================
 	# 2. Pump Mechanics
 	# ================
-	var is_pumping: bool = Input.is_action_pressed("pump") or _auto_pump_test
+	var is_pumping: bool = Input.is_action_pressed("pump") or _auto_pump_test or _manual_pump_active
 	if is_pumping:
 		_apply_pump(state, delta)
 	else:
 		# Reset phase when not pumping for smoother restart
 		pump_phase = fmod(pump_phase, TAU)
+		# Update rider visual position to show current trim
+		current_rider_offset_z = rider_base_offset_z
 
 	# ================
 	# 3. Foil Hydrodynamics
@@ -327,7 +335,7 @@ func _apply_buoyancy(state: PhysicsDirectBodyState3D) -> void:
 		# Pitch restoring torque - level the board when in water
 		# Significantly reduced when pumping to allow higher pitch for takeoff
 		var pitch_angle: float = rotation.x
-		var is_pumping: bool = Input.is_action_pressed("pump") or _auto_pump_test
+		var is_pumping: bool = Input.is_action_pressed("pump") or _auto_pump_test or _manual_pump_active
 		var restoring_strength: float = 60.0 * submerged_fraction
 		if is_pumping:
 			restoring_strength *= 0.15  # Much less restoring during pump for higher pitch
@@ -587,6 +595,36 @@ func _handle_input(delta: float) -> void:
 	rider_base_offset_z += pitch_input * pitch_trim_speed * delta
 	rider_base_offset_z = clampf(rider_base_offset_z, -0.3, 0.3)  # Limit trim range
 
+	# Manual pump with 8/9 keys
+	var current_time: float = Time.get_ticks_msec() / 1000.0
+
+	if Input.is_action_just_pressed("pump_forward"):
+		if _last_pump_key == "back":
+			# Calculate frequency from half-cycle time
+			var half_cycle_time: float = current_time - _last_pump_time
+			if half_cycle_time > 0.1 and half_cycle_time < 2.0:
+				_manual_pump_frequency = 0.5 / half_cycle_time  # Full cycle = 2 half cycles
+				_manual_pump_active = true
+				print("[PUMP] Manual freq: %.2f Hz" % _manual_pump_frequency)
+		_last_pump_key = "forward"
+		_last_pump_time = current_time
+		rider_base_offset_z = 0.15  # Rider forward -> nose down
+
+	if Input.is_action_just_pressed("pump_back"):
+		if _last_pump_key == "forward":
+			var half_cycle_time: float = current_time - _last_pump_time
+			if half_cycle_time > 0.1 and half_cycle_time < 2.0:
+				_manual_pump_frequency = 0.5 / half_cycle_time
+				_manual_pump_active = true
+				print("[PUMP] Manual freq: %.2f Hz" % _manual_pump_frequency)
+		_last_pump_key = "back"
+		_last_pump_time = current_time
+		rider_base_offset_z = -0.15  # Rider back -> nose up
+
+	# Timeout: if no key for 1 second, deactivate manual pump
+	if current_time - _last_pump_time > 1.0:
+		_manual_pump_active = false
+
 
 # ========================
 # Debug Interface
@@ -598,6 +636,7 @@ func get_debug_info() -> Dictionary:
 		"pitch_deg": debug_pitch_deg,
 		"aoa_deg": debug_aoa_deg,
 		"pump_freq_hz": pump_frequency_hz,
+		"manual_pump_freq_hz": _manual_pump_frequency,
 		"lift_ratio": debug_lift_ratio,
 		"foil_depth_m": debug_foil_depth,
 		"rider_offset_cm": current_rider_offset_z * 100.0,

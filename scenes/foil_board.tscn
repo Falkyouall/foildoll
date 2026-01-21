@@ -93,6 +93,10 @@ text = "AoA: 0.0 deg"
 layout_mode = 2
 text = "Pump Freq: 0.0 Hz"
 
+[node name="ManualFreqLabel" type="Label" parent="DebugHUD/VBoxContainer"]
+layout_mode = 2
+text = "Manual: 0.00 Hz [8←→9]"
+
 [node name="LiftRatioLabel" type="Label" parent="DebugHUD/VBoxContainer"]
 layout_mode = 2
 text = "Lift/Weight: 0.0"
