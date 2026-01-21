@@ -8,7 +8,7 @@ extends RigidBody3D
 # ========================
 
 @export_group("Mass")
-@export var rider_mass_kg: float = 75.0          # Passend für 4'8" Board (160+ lbs empfohlen)
+@export var rider_mass_kg: float = 75.0          # Passend für 4'8" Board (72kg+ empfohlen)
 @export var board_mass_kg: float = 8.5           # Board (5kg) + Foil-Setup (3.5kg)
 
 @export_group("Front Wing: Balance 1300")
@@ -62,6 +62,7 @@ extends RigidBody3D
 
 @onready var foil_front_point: Marker3D = $FoilFrontPoint
 @onready var foil_stab_point: Marker3D = $FoilStabPoint
+@onready var rider_mesh: MeshInstance3D = $RiderMesh
 
 # ========================
 # State Variables
@@ -72,6 +73,7 @@ var current_state: BoardState = BoardState.DISPLACEMENT
 
 var pump_phase: float = 0.0
 var rider_base_offset_z: float = -0.10  # Base trim: rider slightly back for nose-up tendency
+var current_rider_offset_z: float = 0.0  # Current rider position for visualization
 
 # Debug info
 var debug_speed_kmh: float = 0.0
@@ -130,6 +132,11 @@ func _ready() -> void:
 
 func _physics_process(delta: float) -> void:
 	_handle_input(delta)
+
+	# Update rider mesh position to visualize weight shift
+	# Note: Board forward direction is -Z, so invert for correct visual
+	if rider_mesh:
+		rider_mesh.position.z = -current_rider_offset_z
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
@@ -348,6 +355,7 @@ func _apply_pump(state: PhysicsDirectBodyState3D, delta: float) -> void:
 
 	# Rider oscillates forward/backward on board
 	var rider_offset_z: float = rider_base_offset_z + pump_rider_amplitude_m * sin(pump_phase + phase_shift_rad)
+	current_rider_offset_z = rider_offset_z  # Store for visualization
 
 	# Apply pitch torque based on rider position
 	# Rider back (negative z) -> nose up | Rider forward (positive z) -> nose down
@@ -569,6 +577,11 @@ func _apply_steering(state: PhysicsDirectBodyState3D) -> void:
 
 
 func _handle_input(delta: float) -> void:
+	# Toggle autopump with P
+	if Input.is_action_just_pressed("toggle_autopump"):
+		_auto_pump_test = not _auto_pump_test
+		print("[PUMP] Auto-pump: %s" % ("ON" if _auto_pump_test else "OFF"))
+
 	# Pitch trim with W/S (shifts rider base position)
 	var pitch_input: float = Input.get_action_strength("pitch_forward") - Input.get_action_strength("pitch_back")
 	rider_base_offset_z += pitch_input * pitch_trim_speed * delta
@@ -587,6 +600,8 @@ func get_debug_info() -> Dictionary:
 		"pump_freq_hz": pump_frequency_hz,
 		"lift_ratio": debug_lift_ratio,
 		"foil_depth_m": debug_foil_depth,
+		"rider_offset_cm": current_rider_offset_z * 100.0,
+		"rider_base_cm": rider_base_offset_z * 100.0,
 		"is_foiling": current_state == BoardState.FOILING,
 		"is_stall": debug_is_stall,
 		"is_vent": debug_is_vent

@@ -101,6 +101,14 @@ text = "Lift/Weight: 0.0"
 layout_mode = 2
 text = "Foil Depth: 0.0 m"
 
+[node name="RiderPosLabel" type="Label" parent="DebugHUD/VBoxContainer"]
+layout_mode = 2
+text = "Rider: 0 cm"
+
+[node name="RiderBaseLabel" type="Label" parent="DebugHUD/VBoxContainer"]
+layout_mode = 2
+text = "Trim: 0 cm"
+
 [node name="FlagsLabel" type="Label" parent="DebugHUD/VBoxContainer"]
 layout_mode = 2
 text = "Flags: DISPLACEMENT"

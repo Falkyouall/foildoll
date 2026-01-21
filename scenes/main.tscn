@@ -1,8 +1,8 @@
-[gd_scene load_steps=7 format=3 uid="uid://c4j8m2n5p7q9r"]
+[gd_scene load_steps=8 format=3 uid="uid://c4j8m2n5p7rar"]
 
-[ext_resource type="PackedScene" uid="uid://bx3q9k2m7r8n5" path="res://scenes/foil_board.tscn" id="1_foilboard"]
+[ext_resource type="PackedScene" uid="uid://bx3rak2m7r8n5" path="res://scenes/foil_board.tscn" id="1_foilboard"]
 [ext_resource type="Material" path="res://materials/water_material.tres" id="2_water"]
-[ext_resource type="Script" path="res://scripts/follow_camera.gd" id="3_camera"]
+[ext_resource type="Script" uid="uid://b2jf2ynad835j" path="res://scripts/follow_camera.gd" id="3_camera"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
 sky_top_color = Color(0.4, 0.6, 0.9, 1)
@@ -33,12 +33,10 @@ transform = Transform3D(0.866, -0.353, 0.354, 0, 0.707, 0.707, -0.5, -0.612, 0.6
 shadow_enabled = true
 
 [node name="Camera3D" type="Camera3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 0.94, 0.342, 0, -0.342, 0.94, 0, 3, 8)
+transform = Transform3D(1, 0, 0, 0, 0.94, 0.342, 0, -0.342, 0.94, 4, 3, 6)
 fov = 60.0
 script = ExtResource("3_camera")
 target_path = NodePath("../FoilBoard")
-offset = Vector3(0, 3, 8)
-smooth_speed = 5.0
 
 [node name="WaterPlane" type="MeshInstance3D" parent="."]
 mesh = SubResource("PlaneMesh_water")
