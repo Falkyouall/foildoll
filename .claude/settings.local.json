@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "Bash(timeout 8 /Applications/Godot.app/Contents/MacOS/Godot:*)",
+      "Bash(/Applications/Godot.app/Contents/MacOS/Godot:*)"
+    ]
+  }
+}
