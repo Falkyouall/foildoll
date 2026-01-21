@@ -43,4 +43,4 @@ mesh = SubResource("PlaneMesh_water")
 surface_material_override/0 = ExtResource("2_water")
 
 [node name="FoilBoard" parent="." instance=ExtResource("1_foilboard")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.04, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.06, 0)

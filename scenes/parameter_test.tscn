@@ -1,0 +1,50 @@
+[gd_scene load_steps=9 format=3 uid="uid://c5lam3o6q8sbs"]
+
+[ext_resource type="PackedScene" uid="uid://bx3rak2m7r8n5" path="res://scenes/foil_board.tscn" id="1_foilboard"]
+[ext_resource type="Material" path="res://materials/water_material.tres" id="2_water"]
+[ext_resource type="Script" uid="uid://b2jf2ynad835j" path="res://scripts/follow_camera.gd" id="3_camera"]
+[ext_resource type="Script" path="res://scripts/parameter_sweep_test.gd" id="4_sweep_test"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
+sky_top_color = Color(0.4, 0.6, 0.9, 1)
+sky_horizon_color = Color(0.7, 0.8, 0.9, 1)
+ground_bottom_color = Color(0.2, 0.3, 0.4, 1)
+ground_horizon_color = Color(0.5, 0.6, 0.7, 1)
+
+[sub_resource type="Sky" id="Sky_env"]
+sky_material = SubResource("ProceduralSkyMaterial_sky")
+
+[sub_resource type="Environment" id="Environment_world"]
+background_mode = 2
+sky = SubResource("Sky_env")
+ambient_light_source = 2
+ambient_light_color = Color(0.7, 0.8, 0.9, 1)
+ambient_light_energy = 0.5
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_water"]
+size = Vector2(200, 200)
+
+[node name="Main" type="Node3D"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_world")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866, -0.353, 0.354, 0, 0.707, 0.707, -0.5, -0.612, 0.612, 10, 20, 10)
+shadow_enabled = true
+
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.94, 0.342, 0, -0.342, 0.94, 4, 3, 6)
+fov = 60.0
+script = ExtResource("3_camera")
+target_path = NodePath("../FoilBoard")
+
+[node name="WaterPlane" type="MeshInstance3D" parent="."]
+mesh = SubResource("PlaneMesh_water")
+surface_material_override/0 = ExtResource("2_water")
+
+[node name="FoilBoard" parent="." instance=ExtResource("1_foilboard")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.06, 0)
+
+[node name="ParameterSweepTest" type="Node" parent="."]
+script = ExtResource("4_sweep_test")

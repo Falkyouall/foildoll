@@ -29,13 +29,13 @@ extends RigidBody3D
 @export var phase_shift_deg: float = -90.0  # Start with rider back (nose UP) for positive AoA
 
 @export_group("Physics")
-@export var stall_deg: float = 12.0              # Balance Wing stallt früher (niedrigerer AR)
+@export var stall_deg: float = 15.0              # Higher stall angle for high-lift foils
 @export var vent_depth_m: float = 0.10           # Ventilation näher an Oberfläche
 @export var takeoff_speed_mps: float = 3.5       # 12-16 km/h target (physics.md)
 
 @export_group("Damping")
 @export var linear_damp_displacement: float = 1.0
-@export var linear_damp_foiling: float = 0.05
+@export var linear_damp_foiling: float = 0.3  # Stronger base damping for realistic deceleration
 @export var angular_damp_value: float = 0.8
 
 @export_group("Water")
@@ -55,6 +55,9 @@ extends RigidBody3D
 @export_group("Steering")
 @export var pitch_trim_speed: float = 0.3   # How fast W/S shifts rider base position
 @export var yaw_torque_strength: float = 50.0
+@export var max_bank_angle_deg: float = 35.0  # Maximum lean angle for turns
+@export var bank_response_speed: float = 2.0  # How fast the board leans
+@export var min_turn_speed_mps: float = 3.0   # Minimum speed for turning
 
 # ========================
 # Node References
@@ -63,6 +66,7 @@ extends RigidBody3D
 @onready var foil_front_point: Marker3D = $FoilFrontPoint
 @onready var foil_stab_point: Marker3D = $FoilStabPoint
 @onready var rider_mesh: MeshInstance3D = $RiderMesh
+@onready var wake_particles: GPUParticles3D = $WakeParticles
 
 # ========================
 # State Variables
@@ -72,8 +76,9 @@ enum BoardState { DISPLACEMENT, FOILING }
 var current_state: BoardState = BoardState.DISPLACEMENT
 
 var pump_phase: float = 0.0
-var rider_base_offset_z: float = -0.10  # Base trim: rider slightly back for nose-up tendency
+var rider_base_offset_z: float = -0.05  # Optimal trim: more neutral for stable foiling flight
 var current_rider_offset_z: float = 0.0  # Current rider position for visualization
+var current_bank_angle: float = 0.0  # Current lean angle for turns (radians)
 
 # Debug info
 var debug_speed_kmh: float = 0.0
@@ -90,7 +95,7 @@ const WATER_Y: float = 0.0
 
 # Debug frame counter
 var _frame_count: int = 0
-var _auto_pump_test: bool = true  # Set to false for manual play, true for headless testing
+var _auto_pump_test: bool = false  # Set to false for manual play, true for headless testing
 var _initial_velocity_test: bool = false  # Give initial velocity for testing foil physics
 
 # ========================
@@ -224,9 +229,19 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_apply_hull_drag(state)
 
 	# ================
+	# 5b. Parasite Drag (mast + fuselage)
+	# ================
+	_apply_parasite_drag(state)
+
+	# ================
 	# 6. Steering
 	# ================
-	_apply_steering(state)
+	_apply_steering(state, delta)
+
+	# ================
+	# 7. Wake Effect
+	# ================
+	_update_wake_effect(speed, debug_foil_depth)
 
 	# Combined debug log (every 60 frames = ~1 second)
 	if _frame_count % 60 == 0:
@@ -253,6 +268,22 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 
 func _apply_buoyancy(state: PhysicsDirectBodyState3D) -> void:
 	var board_y: float = global_position.y
+	var speed: float = state.linear_velocity.length()
+
+	# === 0. FLOATING EQUILIBRIUM (when stationary/slow) ===
+	# At low speeds, the board + rider should float on the surface
+	# This corrects for the rider buoyancy model which reduces buoyancy at higher y positions
+	var equilibrium_y: float = 0.10  # Target: board deck slightly above water
+	var speed_factor: float = smoothstep(2.0, 0.0, speed)  # Full effect below 2 m/s
+
+	if speed_factor > 0.01:
+		var distance_from_equilibrium: float = equilibrium_y - board_y
+		# Spring force to push/pull board to equilibrium position
+		var floating_restore_force: float = distance_from_equilibrium * mass * GRAVITY * 5.0 * speed_factor
+		state.apply_central_force(Vector3.UP * floating_restore_force)
+		# Vertical damping to prevent bouncing at low speeds
+		var vertical_damping: float = -state.linear_velocity.y * mass * 8.0 * speed_factor
+		state.apply_central_force(Vector3.UP * vertical_damping)
 
 	# === 1. BOARD BUOYANCY (Multi-point for pitch stability) ===
 	var buoyancy_points: Array[Vector3] = [
@@ -310,7 +341,6 @@ func _apply_buoyancy(state: PhysicsDirectBodyState3D) -> void:
 	# Water contact damping - only angular (for stability), NO artificial linear damping
 	# Linear drag comes from hull_drag (physical) and foil drag (calculated)
 	var submerged: float = maxf(0.0, WATER_Y - board_y + 0.05)
-	var speed: float = state.linear_velocity.length()
 
 	# Speed-proportional pitch damping to prevent porpoising at high speed
 	# This represents the natural stability of foil systems at speed
@@ -333,9 +363,10 @@ func _apply_buoyancy(state: PhysicsDirectBodyState3D) -> void:
 			restoring_strength *= 0.15  # Much less restoring during pump for higher pitch
 		state.apply_torque(Vector3(-pitch_angle * restoring_strength, 0, 0))
 
-		# Also stabilize roll
+		# Stabilize roll towards target bank angle (instead of always towards 0)
 		var roll_angle: float = rotation.z
-		state.apply_torque(Vector3(0, 0, -roll_angle * restoring_strength))
+		var roll_error: float = roll_angle - current_bank_angle
+		state.apply_torque(Vector3(0, 0, -roll_error * restoring_strength))
 
 	# Depth restoring force - prevent sinking too deep
 	# Target equilibrium at y=-0.04, push up if deeper
@@ -359,17 +390,17 @@ func _apply_pump(state: PhysicsDirectBodyState3D, delta: float) -> void:
 
 	# Apply pitch torque based on rider position
 	# Rider back (negative z) -> nose up | Rider forward (positive z) -> nose down
-	var pitch_torque: float = -rider_offset_z * rider_mass_kg * GRAVITY * 0.35
+	var pitch_torque: float = -rider_offset_z * rider_mass_kg * GRAVITY * 0.5
 	state.apply_torque(Vector3(pitch_torque, 0, 0))
 
-	# Pitch limiting: soft limit at 10°, hard correction beyond 12° (stall angle)
-	# Allow higher pitch to achieve higher AoA for takeoff lift
+	# Pitch limiting: allow up to 14° during takeoff (displacement), 10° when foiling
 	var current_pitch: float = rotation.x
 	var pitch_deg: float = rad_to_deg(absf(current_pitch))
-	if pitch_deg > 10.0:
-		# Progressive correction that gets stronger as we exceed 10°
-		var excess: float = pitch_deg - 10.0
-		var correction_strength: float = 100.0 + excess * 300.0  # Rapid increase to prevent stall
+	var max_pitch_deg: float = 14.0 if current_state == BoardState.DISPLACEMENT else 10.0
+	if pitch_deg > max_pitch_deg:
+		# Progressive correction with softer response
+		var excess: float = pitch_deg - max_pitch_deg
+		var correction_strength: float = 50.0 + excess * 150.0  # Softer correction
 		var pitch_correction: float = -current_pitch * correction_strength
 		state.apply_torque(Vector3(pitch_correction, 0, 0))
 
@@ -448,9 +479,9 @@ func _calculate_foil_forces(state: PhysicsDirectBodyState3D, local_pos: Vector3,
 	# Stall model: CL drops after stall angle, doesn't just clamp
 	if result.is_stall:
 		# Beyond stall: CL decreases as we go deeper into stall
-		# At 2x stall angle, CL drops to 50% of max
+		# More gradual decay - CL at 2x stall angle ≈ 56% of max
 		var stall_depth: float = (absf(alpha) - stall_rad) / stall_rad  # 0 at stall, 1 at 2x stall
-		var stall_reduction: float = 1.0 / (1.0 + stall_depth * 2.0)  # Decreasing function
+		var stall_reduction: float = 1.0 / (1.0 + stall_depth * 0.8)  # Gentler reduction
 		CL = sign(alpha) * CL_stall * stall_reduction
 
 	# Drag coefficient: CD = CD0 + (1/(π * AR)) * CL²
@@ -551,7 +582,7 @@ func _apply_hull_drag(state: PhysicsDirectBodyState3D) -> void:
 	# Hull drag coefficient (only when hull is in water)
 	# This is the primary resistance in displacement mode
 	# Foilboard hulls are optimized for low drag
-	var base_drag_coeff: float = 10.0  # Wetted hull friction (low for foilboard)
+	var base_drag_coeff: float = 80.0  # Realistic for foilboard hull
 	var effective_drag_coeff: float = base_drag_coeff * hull_submersion
 
 	# Quadratic drag: F = -C * v²
@@ -569,11 +600,88 @@ func _apply_hull_drag(state: PhysicsDirectBodyState3D) -> void:
 		])
 
 
-func _apply_steering(state: PhysicsDirectBodyState3D) -> void:
-	# Yaw control with A/D
-	var yaw_input: float = Input.get_action_strength("yaw_right") - Input.get_action_strength("yaw_left")
-	if absf(yaw_input) > 0.01:
-		state.apply_torque(Vector3.UP * yaw_torque_strength * yaw_input)
+func _apply_parasite_drag(state: PhysicsDirectBodyState3D) -> void:
+	# Parasitic drag from mast and fuselage when foiling
+	# This provides realistic deceleration when not pumping
+	var velocity: Vector3 = state.linear_velocity
+	var speed: float = velocity.length()
+
+	if speed < 0.5:
+		return
+
+	# Foil depth determines how much mast is submerged
+	var foil_world_pos: Vector3 = global_transform * foil_front_point.position
+	var foil_depth: float = WATER_Y - foil_world_pos.y
+
+	if foil_depth <= 0:
+		return  # Foil out of water, no parasite drag
+
+	# Mast drag: cylinder with Cd ≈ 1.0
+	# Submerged mast length = min(foil_depth, mast_height)
+	var submerged_mast: float = minf(foil_depth, mast_height_m)
+	var mast_frontal_area: float = 0.015 * submerged_mast  # ~1.5cm mast thickness
+	var mast_cd: float = 1.0  # Cylinder drag coefficient
+
+	# Fuselage drag: streamlined body Cd ≈ 0.1
+	var fuselage_frontal_area: float = 0.003  # ~3cm x 10cm cross-section
+	var fuselage_cd: float = 0.1
+
+	# Dynamic pressure
+	var q: float = 0.5 * water_density * speed * speed
+
+	# Total parasite drag
+	var parasite_drag: float = q * (mast_frontal_area * mast_cd + fuselage_frontal_area * fuselage_cd)
+
+	# Apply drag force opposite to velocity
+	var drag_direction: Vector3 = -velocity.normalized()
+	state.apply_central_force(drag_direction * parasite_drag)
+
+	# Debug parasite drag (every 60 frames)
+	if _frame_count % 60 == 0:
+		print("[PARA] mast=%.2fm drag=%.1fN @ %.1fm/s" % [
+			submerged_mast,
+			parasite_drag,
+			speed
+		])
+
+
+func _apply_steering(state: PhysicsDirectBodyState3D, delta: float) -> void:
+	var speed: float = state.linear_velocity.length()
+	var lean_input: float = Input.get_action_strength("yaw_right") - Input.get_action_strength("yaw_left")
+
+	# Calculate target bank angle based on input and speed
+	# Speed factor: no turning below min_turn_speed, full turning at min_turn_speed + 3 m/s
+	var speed_factor: float = clampf((speed - min_turn_speed_mps) / 3.0, 0.0, 1.0)
+	var target_bank: float = deg_to_rad(max_bank_angle_deg) * lean_input * speed_factor
+
+	# Smoothly interpolate to target bank angle
+	current_bank_angle = lerp(current_bank_angle, target_bank, bank_response_speed * delta)
+
+	# Apply roll torque to achieve target lean
+	var current_roll: float = rotation.z
+	var roll_error: float = current_bank_angle - current_roll
+	state.apply_torque(Vector3(0, 0, roll_error * 100.0))
+
+	# Calculate yaw from coordinated turn physics
+	# turn_rate = g * tan(bank) / v
+	if speed > min_turn_speed_mps and absf(current_bank_angle) > 0.01:
+		var turn_rate: float = GRAVITY * tan(current_bank_angle) / speed
+		var yaw_torque: float = turn_rate * mass * 10.0  # Scaled for torque
+		state.apply_torque(Vector3(0, yaw_torque, 0))
+
+
+func _update_wake_effect(speed: float, foil_depth: float) -> void:
+	if not wake_particles:
+		return
+
+	# Only emit when foil is in water and speed > 0.5 m/s
+	var should_emit: bool = foil_depth > 0.02 and speed > 0.5
+	wake_particles.emitting = should_emit
+
+	# Scale intensity with speed (more particles at higher speed)
+	if should_emit:
+		var intensity: float = clampf(speed / 10.0, 0.1, 1.0)
+		wake_particles.amount_ratio = intensity
 
 
 func _handle_input(delta: float) -> void:
@@ -597,6 +705,7 @@ func get_debug_info() -> Dictionary:
 		"speed_kmh": debug_speed_kmh,
 		"pitch_deg": debug_pitch_deg,
 		"aoa_deg": debug_aoa_deg,
+		"bank_deg": rad_to_deg(current_bank_angle),
 		"pump_freq_hz": pump_frequency_hz,
 		"lift_ratio": debug_lift_ratio,
 		"foil_depth_m": debug_foil_depth,

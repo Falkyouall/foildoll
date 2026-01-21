@@ -1,4 +1,4 @@
-[gd_scene load_steps=10 format=3 uid="uid://bx3q9k2m7r8n5"]
+[gd_scene load_steps=13 format=3 uid="uid://bx3q9k2m7r8n5"]
 
 [ext_resource type="Script" path="res://scripts/foil_board.gd" id="1_board"]
 [ext_resource type="Script" path="res://scripts/debug_hud.gd" id="2_hud"]
@@ -29,6 +29,29 @@ size = Vector3(0.8, 0.02, 0.15)
 
 [sub_resource type="StandardMaterial3D" id="Material_foil"]
 albedo_color = Color(0.1, 0.1, 0.1, 1)
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_wake"]
+direction = Vector3(0, 0, 1)
+spread = 45.0
+initial_velocity_min = 0.5
+initial_velocity_max = 2.0
+gravity = Vector3(0, -1, 0)
+scale_min = 0.3
+scale_max = 0.8
+color = Color(1, 1, 1, 0.9)
+emission_shape = 3
+emission_box_extents = Vector3(0.2, 0.02, 0.1)
+
+[sub_resource type="StandardMaterial3D" id="Material_wake"]
+transparency = 1
+shading_mode = 0
+vertex_color_use_as_albedo = true
+albedo_color = Color(1, 1, 1, 0.9)
+billboard_mode = 3
+
+[sub_resource type="QuadMesh" id="QuadMesh_wake"]
+material = SubResource("Material_wake")
+size = Vector2(0.1, 0.1)
 
 [node name="BoardBody" type="RigidBody3D"]
 mass = 83.5
@@ -67,6 +90,15 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.61, -0.15)
 
 [node name="FoilStabPoint" type="Marker3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.61, 0.24)
+
+[node name="WakeParticles" type="GPUParticles3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.3, 0.5)
+emitting = false
+amount = 100
+lifetime = 1.5
+visibility_aabb = AABB(-2, -1, -5, 4, 2, 6)
+process_material = SubResource("ParticleProcessMaterial_wake")
+draw_pass_1 = SubResource("QuadMesh_wake")
 
 [node name="DebugHUD" type="CanvasLayer" parent="."]
 script = ExtResource("2_hud")
