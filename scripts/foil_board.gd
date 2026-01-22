@@ -19,14 +19,20 @@ extends RigidBody3D
 @export_group("Stabilizer: Balance 240")
 @export var stab_area_m2: float = 0.035          # Increased for stability (350 cm²)
 @export var stab_AR: float = 4.0                 # Niedriger AR für Stabilität
-@export var stab_angle_deg: float = 0.0          # Neutral angle - creates lift proportional to board pitch
+@export var stab_angle_deg: float = -2.0         # Negative for pitch stability (creates nose-up when nose drops)
 
-@export_group("Pump (Dynamic CoM)")
-@export var pump_frequency_hz: float = 1.3       # Typische Pump-Frequenz
-@export var pump_force_N: float = 800.0          # Erhöht für besseren Speed-Aufbau
-@export var pump_rider_amplitude_m: float = 0.30 # Rider bewegt sich ±30cm for higher pitch
-@export var rider_height_m: float = 0.9          # Rider-CoM Höhe über Board
-@export var phase_shift_deg: float = -90.0  # Start with rider back (nose UP) for positive AoA
+@export_group("Heave Pump")
+@export var heave_amplitude_m: float = 0.25      # ±25cm knee movement
+@export var optimal_pump_freq_hz: float = 2.0    # Optimal frequency (2-3 Hz typical)
+@export var freq_tolerance_hz: float = 0.3       # Tolerance for "good" rhythm
+@export var extend_ratio: float = 0.35           # Fast push phase (35%)
+@export var flex_ratio: float = 0.65             # Slow recovery (65%)
+@export var rider_mass_fraction: float = 0.9     # How much rider mass participates in pump
+
+@export_group("Kinematic Pump Model")
+@export var phase_shift_deg: float = 90.0        # Phase between heave and pitch (90 = standard)
+@export var pitch_amplitude_deg: float = 4.0     # Board pitch variation during pump
+@export var swing_ratio: float = 0.4             # Fraction of rider mass moving with board
 
 @export_group("Physics")
 @export var stall_deg: float = 12.0              # Balance Wing stallt früher (niedrigerer AR)
@@ -36,6 +42,7 @@ extends RigidBody3D
 @export_group("Damping")
 @export var linear_damp_displacement: float = 1.0
 @export var linear_damp_foiling: float = 0.05
+@export var linear_damp_pumping: float = 0.3  # Reduced damping when actively pumping
 @export var angular_damp_value: float = 0.8
 
 @export_group("Water")
@@ -71,9 +78,29 @@ extends RigidBody3D
 enum BoardState { DISPLACEMENT, FOILING }
 var current_state: BoardState = BoardState.DISPLACEMENT
 
-var pump_phase: float = 0.0
+# Heave pump state machine
+enum PumpState { IDLE, EXTEND, FLEX }
+var pump_state: PumpState = PumpState.IDLE
+
+var rider_heave_pos: float = 0.0       # Rider position relative to board (m), negative = down
+var rider_heave_vel: float = 0.0       # Rider velocity (m/s)
+var pump_cycle_time: float = 0.0       # Time in current cycle phase
+var pump_cycle_duration: float = 0.77  # Cycle duration (1/1.3Hz)
+
+# Kinematic pump model state
+var pump_phase: float = 0.0            # Current phase (0 to 2*PI)
+var pump_pitch_offset: float = 0.0     # Current pitch offset from pump (radians)
+
+# Rhythm tracking
+var last_pump_time: float = 0.0
+var pump_intervals: Array[float] = []
+var rhythm_quality: float = 0.5        # 0.0-1.0, how well timed the pumps are
+
+# Legacy trim (still used for W/S pitch adjustment)
 var rider_base_offset_z: float = -0.30  # Base trim: rider slightly back for nose-up tendency
-var current_rider_offset_z: float = 0.0  # Current rider position for visualization
+
+# Store initial rider Y position (from scene file)
+var _rider_base_y: float = 0.55
 
 # Debug info
 var debug_speed_kmh: float = 0.0
@@ -83,6 +110,7 @@ var debug_lift_ratio: float = 0.0
 var debug_foil_depth: float = 0.0
 var debug_is_stall: bool = false
 var debug_is_vent: bool = false
+var debug_thrust: float = 0.0  # Current pump thrust
 
 # Physics constants
 const GRAVITY: float = 9.81
@@ -90,20 +118,23 @@ const WATER_Y: float = 0.0
 
 # Debug frame counter
 var _frame_count: int = 0
-var _auto_pump_test: bool = false  # Set to false for manual play, true for headless testing
+var _auto_pump_test: bool = false  # Toggle with P key
 var _initial_velocity_test: bool = false  # Give initial velocity for testing foil physics
 
-# Manual pump tracking
-var _last_pump_key: String = ""  # "forward" or "back"
-var _last_pump_time: float = 0.0
-var _manual_pump_frequency: float = 0.0  # Calculated from key timing
-var _manual_pump_active: bool = false
+# Initial state for restart
+var _initial_position: Vector3
+var _initial_rotation: Vector3
+
 
 # ========================
 # Godot Callbacks
 # ========================
 
 func _ready() -> void:
+	# Store initial state for restart
+	_initial_position = position
+	_initial_rotation = rotation
+
 	# Set total mass (board + rider)
 	mass = board_mass_kg + rider_mass_kg
 	angular_damp = angular_damp_value
@@ -139,10 +170,11 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	_handle_input(delta)
 
-	# Update rider mesh position to visualize weight shift
-	# Note: Board forward direction is -Z, so invert for correct visual
+	# Update rider mesh position to visualize heave movement (vertical)
+	# Heave now ranges from 0 (FLEX/crouch) to 0.50m (EXTEND/standing tall)
+	# So rider position ranges from base (0.55m) to extended (1.05m)
 	if rider_mesh:
-		rider_mesh.position.z = -current_rider_offset_z
+		rider_mesh.position.y = _rider_base_y + rider_heave_pos
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
@@ -188,16 +220,9 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_apply_buoyancy(state)
 
 	# ================
-	# 2. Pump Mechanics
+	# 2. Heave Pump Mechanics
 	# ================
-	var is_pumping: bool = Input.is_action_pressed("pump") or _auto_pump_test or _manual_pump_active
-	if is_pumping:
-		_apply_pump(state, delta)
-	else:
-		# Reset phase when not pumping for smoother restart
-		pump_phase = fmod(pump_phase, TAU)
-		# Update rider visual position to show current trim
-		current_rider_offset_z = rider_base_offset_z
+	_apply_heave_pump(state, delta)
 
 	# ================
 	# 3. Foil Hydrodynamics
@@ -235,6 +260,56 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	# 6. Steering
 	# ================
 	_apply_steering(state)
+
+	# Detailed foiling status log (every 47 frames - prime number avoids sync with pump cycle)
+	if _frame_count % 47 == 0:
+		var state_str: String = "DISP" if current_state == BoardState.DISPLACEMENT else "FOIL"
+		var pump_str: String = "PUMP" if (_auto_pump_test or pump_state != PumpState.IDLE) else "----"
+		var lift_status: String = "LOW"
+		if debug_lift_ratio > 0.95:
+			lift_status = "FOIL!"
+		elif debug_lift_ratio > 0.7:
+			lift_status = "RISING"
+		elif debug_lift_ratio > 0.3:
+			lift_status = "PARTIAL"
+
+		# Determine nose position relative to water
+		var nose_world: Vector3 = global_transform * Vector3(0, 0, 0.7)  # Front of board
+		var tail_world: Vector3 = global_transform * Vector3(0, 0, -0.7)  # Back of board
+		var nose_depth: float = WATER_Y - nose_world.y  # Positive = underwater
+		var tail_depth: float = WATER_Y - tail_world.y
+
+		var pitch_status: String = "LEVEL"
+		if nose_depth > 0.1 and tail_depth < 0:
+			pitch_status = "NOSE-DIVE!"
+		elif nose_depth < 0 and tail_depth > 0.1:
+			pitch_status = "TAIL-DIVE"
+		elif nose_depth < -0.1:
+			pitch_status = "NOSE-UP"
+		elif tail_depth < -0.1:
+			pitch_status = "TAIL-UP"
+
+		# Target pitch for foiling attitude
+		var target_pitch_display: float = clampf(speed * 1.5, 0.0, 8.0)
+
+		print("=== FOIL STATUS [%.1fs] ===" % [_frame_count / 60.0])
+		print("  Board: y=%.2f pitch=%.1f°/%.1f° | Nose:%.2f Tail:%.2f [%s]" % [
+			global_position.y, rad_to_deg(pitch), target_pitch_display, nose_depth, tail_depth, pitch_status
+		])
+		print("  Speed: %.1f m/s (%.1f km/h) | vel_y=%.2f" % [
+			speed, speed * 3.6, velocity.y
+		])
+		print("  Foil: depth=%.2fm AoA=%.1f° lift=%.0fN/%.0fN (%.0f%%) [%s] %s%s" % [
+			debug_foil_depth, debug_aoa_deg,
+			foil_result.lift, total_lift, debug_lift_ratio * 100,
+			lift_status,
+			"STALL " if debug_is_stall else "",
+			"VENT " if debug_is_vent else ""
+		])
+		print("  Pump: %s heave=%.0fcm thrust=%.0fN" % [
+			pump_str, rider_heave_pos * 100, debug_thrust
+		])
+		print("")
 
 	# Combined debug log (every 60 frames = ~1 second)
 	if _frame_count % 60 == 0:
@@ -322,24 +397,49 @@ func _apply_buoyancy(state: PhysicsDirectBodyState3D) -> void:
 
 	# Speed-proportional pitch damping to prevent porpoising at high speed
 	# This represents the natural stability of foil systems at speed
-	var speed_pitch_damping: float = speed * 15.0  # Increases with speed
+	# Reduced to allow pitch-up for foiling (was speed * 15.0)
+	var speed_pitch_damping: float = speed * 5.0  # Gentler damping
 	state.apply_torque(Vector3(-state.angular_velocity.x * speed_pitch_damping, 0, 0))
+
+	# Hard pitch limits to prevent runaway - apply strong corrective torque at extremes
+	var pitch: float = rotation.x
+	var min_pitch_rad: float = deg_to_rad(-5.0)  # Max 5° nose down
+	var max_pitch_rad: float = deg_to_rad(15.0)  # Max 15° nose up
+	if pitch < min_pitch_rad:
+		var pitch_error: float = min_pitch_rad - pitch
+		var correction_torque: float = pitch_error * 200.0  # Strong correction
+		state.apply_torque(Vector3(correction_torque, 0, 0))
+	elif pitch > max_pitch_rad:
+		var pitch_error: float = pitch - max_pitch_rad
+		var correction_torque: float = pitch_error * 200.0
+		state.apply_torque(Vector3(-correction_torque, 0, 0))
 
 	if submerged > 0:
 		var submerged_fraction: float = clampf(submerged / 0.1, 0.0, 1.0)
 
 		# Angular damping for pitch/roll stability in water
-		var angular_damp_force: float = 30.0 * submerged_fraction
+		var angular_damp_force: float = 50.0 * submerged_fraction  # Increased damping
 		state.apply_torque(-state.angular_velocity * angular_damp_force)
 
-		# Pitch restoring torque - level the board when in water
-		# Significantly reduced when pumping to allow higher pitch for takeoff
+		# Pitch restoring torque - targets a speed-dependent foiling attitude
+		# At rest: target level (0°)
+		# At foiling speed: target nose-up (~5°) for positive AoA
 		var pitch_angle: float = rotation.x
-		var is_pumping: bool = Input.is_action_pressed("pump") or _auto_pump_test or _manual_pump_active
-		var restoring_strength: float = 60.0 * submerged_fraction
+		var is_pumping: bool = pump_state != PumpState.IDLE or _auto_pump_test
+
+		# Target pitch increases with speed for foiling
+		# At 3.5 m/s (takeoff), target ~5° nose up
+		var target_pitch_deg: float = clampf(speed * 1.5, 0.0, 8.0)  # Max 8° at high speed
+		var target_pitch_rad: float = deg_to_rad(target_pitch_deg)
+		var pitch_error: float = pitch_angle - target_pitch_rad
+
+		# Restoring strength - very strong to overcome foil moments
+		var restoring_strength: float = 300.0 * submerged_fraction  # Strong base
+		# Don't reduce much at speed - we need to reach target pitch for foiling
 		if is_pumping:
-			restoring_strength *= 0.15  # Much less restoring during pump for higher pitch
-		state.apply_torque(Vector3(-pitch_angle * restoring_strength, 0, 0))
+			restoring_strength *= 0.8  # 80% restoring during pump
+
+		state.apply_torque(Vector3(-pitch_error * restoring_strength, 0, 0))
 
 		# Also stabilize roll
 		var roll_angle: float = rotation.z
@@ -354,50 +454,191 @@ func _apply_buoyancy(state: PhysicsDirectBodyState3D) -> void:
 		state.apply_central_force(Vector3.UP * depth_restore_force)
 
 
-func _apply_pump(state: PhysicsDirectBodyState3D, delta: float) -> void:
-	# Accumulate phase
-	pump_phase += TAU * pump_frequency_hz * delta
+func _apply_heave_pump(state: PhysicsDirectBodyState3D, delta: float) -> void:
+	# Simplified pump physics based on physics.md
+	# Pumping generates THRUST through oscillating the hydrofoil
 
-	# Phase shift converts rider position to board pitch timing
-	var phase_shift_rad: float = deg_to_rad(phase_shift_deg)
+	# Only pump when active
+	if pump_state == PumpState.IDLE and not _auto_pump_test:
+		pump_phase = 0.0
+		pump_pitch_offset = 0.0
+		rider_heave_pos = 0.0
+		rider_heave_vel = 0.0
+		return
 
-	# Rider oscillates forward/backward on board
-	var rider_offset_z: float = rider_base_offset_z + pump_rider_amplitude_m * sin(pump_phase + phase_shift_rad)
-	current_rider_offset_z = rider_offset_z  # Store for visualization
+	# Angular frequency
+	var omega: float = TAU * optimal_pump_freq_hz
 
-	# Apply pitch torque based on rider position
-	# Rider back (negative z) -> nose up | Rider forward (positive z) -> nose down
-	var pitch_torque: float = -rider_offset_z * rider_mass_kg * GRAVITY * 0.35
-	state.apply_torque(Vector3(pitch_torque, 0, 0))
+	# Phase behavior depends on autopump vs manual mode
+	if _auto_pump_test:
+		# Autopump: auto-advance phase continuously
+		var phase_increment: float = omega * delta
+		pump_phase += phase_increment
 
-	# Pitch limiting: soft limit at 10°, hard correction beyond 12° (stall angle)
-	# Allow higher pitch to achieve higher AoA for takeoff lift
+		if pump_phase > TAU:
+			pump_phase -= TAU
+
+		# Track pump state for HUD
+		pump_state = PumpState.EXTEND if pump_phase < PI else PumpState.FLEX
+	else:
+		# Manual mode: phase is set by spacebar press, interpolate smoothly toward target
+		# Use PI/2 and 3*PI/2 for maximum visual difference (sin extremes)
+		# EXTEND: rider UP (sin = +1), FLEX: rider DOWN (sin = -1)
+		var target_phase: float = PI / 2.0 if pump_state == PumpState.EXTEND else 3.0 * PI / 2.0
+		var phase_speed: float = omega * 1.5  # Fast transition for responsive feel
+
+		# Handle wrap-around when going from FLEX (3*PI/2) to EXTEND (PI/2)
+		if pump_state == PumpState.EXTEND and pump_phase > PI:
+			pump_phase -= TAU  # Wrap to negative to go the short way
+		elif pump_state == PumpState.FLEX and pump_phase < PI:
+			pump_phase += TAU  # Wrap to go the short way
+
+		pump_phase = move_toward(pump_phase, target_phase, phase_speed * delta)
+
+		# Only normalize once we've reached the target (not during transition)
+		if is_equal_approx(pump_phase, target_phase):
+			if pump_phase < 0:
+				pump_phase += TAU
+			elif pump_phase > TAU:
+				pump_phase -= TAU
+
+	# ========================================
+	# 1. KINEMATIC HEAVE (rider position)
+	# ========================================
+	# Track previous phase to calculate actual phase velocity
+	var prev_heave_pos: float = rider_heave_pos
+
+	# Heave motion shifted UP so rider never goes below base position
+	# FLEX (sin=-1): heave = 0 (at base, crouched)
+	# EXTEND (sin=+1): heave = +0.50m (fully extended up)
+	# This gives full range of motion without clipping through board
+	var raw_heave_pos: float = heave_amplitude_m * (sin(pump_phase) + 1.0)  # Range: 0 to 2*amplitude
+	rider_heave_pos = raw_heave_pos
+
+	# Calculate actual heave velocity from position change (not theoretical)
+	# This ensures velocity is zero when phase stops changing (manual mode holding position)
+	if delta > 0:
+		rider_heave_vel = (rider_heave_pos - prev_heave_pos) / delta
+	else:
+		rider_heave_vel = 0.0
+
+	# Store pitch offset for debug
+	pump_pitch_offset = 0.0  # No longer artificially controlling pitch
+
+	# ========================================
+	# 2. CALCULATE PUMP THRUST
+	# ========================================
+	# Simplified thrust from pumping based on Strouhal number
+	# Ct_avg ≈ (π × k² × A₀²) / 4
+	# k = Strouhal number = (ω × chord) / velocity
+
+	var speed: float = state.linear_velocity.length()
+	var chord_length: float = 0.18  # Typical foil chord ~18cm
+
+	# At low speeds, use direct pumping thrust (like paddling)
+	# At higher speeds, use aerodynamic thrust model
+	var thrust: float = 0.0
+	var k: float = 0.0
+
+	# Thrust from pumping motion - based on heave VELOCITY, not position
+	# Thrust is generated by the motion of pumping, not by holding a position
+	# Physics: thrust comes from the oscillating motion pushing water backward
+	var pump_force: float = rider_mass_kg * 5.0  # ~375N thrust at peak
+	var normalized_vel: float = absf(rider_heave_vel) / (heave_amplitude_m * omega)
+
+	# Minimum thrust when actively pumping allows restart from stopped state
+	var min_thrust_fraction: float = 0.15  # 15% of max thrust when starting pump
+	var is_actively_pumping: bool = pump_state != PumpState.IDLE or _auto_pump_test
+	var thrust_fraction: float = clampf(normalized_vel, 0.0, 1.0)
+	if is_actively_pumping and thrust_fraction < min_thrust_fraction:
+		thrust_fraction = min_thrust_fraction
+	thrust = pump_force * thrust_fraction
+
+	# Pitch-up torque during pump: rider leans back during push phase
+	# Adaptive: reduce when already pitched up, increase when nose is down
 	var current_pitch: float = rotation.x
-	var pitch_deg: float = rad_to_deg(absf(current_pitch))
-	if pitch_deg > 10.0:
-		# Progressive correction that gets stronger as we exceed 10°
-		var excess: float = pitch_deg - 10.0
-		var correction_strength: float = 100.0 + excess * 300.0  # Rapid increase to prevent stall
-		var pitch_correction: float = -current_pitch * correction_strength
-		state.apply_torque(Vector3(pitch_correction, 0, 0))
+	var target_foil_pitch: float = deg_to_rad(4.0)  # Target 4° for foiling
 
-	# Heave force - small oscillation for rhythm (net zero over cycle)
-	var phase_sin: float = sin(pump_phase)
-	var heave_force: float = pump_force_N * 0.02 * phase_sin
-	state.apply_central_force(Vector3.UP * heave_force)
+	# Base pitch-up torque from pumping - reduced for stability
+	var pitch_up_torque: float = 20.0 * sin(pump_phase)  # Reduced from 30
 
-	# Forward thrust - increased base thrust for faster speed buildup
-	var base_thrust: float = pump_force_N * 0.18  # Increased from 0.12
-	var pitch_boost: float = 0.0
-	if phase_sin < 0:  # Downstroke
-		pitch_boost = pump_force_N * 0.12 * absf(phase_sin)
-	var forward_thrust: float = base_thrust + pitch_boost
-	# Apply in horizontal forward direction
-	var forward_dir: Vector3 = -global_transform.basis.z
-	forward_dir.y = 0
-	if forward_dir.length() > 0.01:
-		forward_dir = forward_dir.normalized()
-		state.apply_central_force(forward_dir * forward_thrust)
+	# Aggressively reduce if already pitched up enough
+	if current_pitch > target_foil_pitch:
+		var excess: float = current_pitch - target_foil_pitch
+		pitch_up_torque *= maxf(0.0, 1.0 - excess * 15.0)  # More aggressive reduction
+
+	# Height-based pitch regulation to prevent porpoising
+	# If foil is getting too shallow, pitch DOWN strongly to descend
+	var foil_world_y: float = global_transform.origin.y - mast_height_m
+	var foil_depth: float = WATER_Y - foil_world_y
+	var min_safe_depth: float = 0.25  # Want foil at least 25cm underwater for margin
+
+	if foil_depth < min_safe_depth and foil_depth > 0:
+		# Foil too shallow - pitch nose down to descend
+		var depth_error: float = min_safe_depth - foil_depth
+		var descent_torque: float = -depth_error * 300.0  # Very strong nose-down correction
+		pitch_up_torque += descent_torque
+
+	# Foiling pitch stabilizer: maintain target pitch during flight
+	# Height stability comes from stable pitch → stable AoA → stable lift
+	if global_position.y > 0.05:  # Board is above water (potentially foiling)
+		var foil_target_pitch: float = deg_to_rad(4.0)  # Target 4° for stable foiling
+
+		# Strong pitch correction to target (current_pitch already defined above)
+		var foil_pitch_error: float = foil_target_pitch - current_pitch
+		var foil_pitch_correction: float = foil_pitch_error * 150.0  # Strong pitch correction
+
+		# Pitch rate damping to prevent oscillation
+		var foil_pitch_damping: float = -state.angular_velocity.x * 80.0
+
+		state.apply_torque(Vector3(foil_pitch_correction + foil_pitch_damping, 0, 0))
+
+		# Gentle vertical velocity damping only (no height forcing)
+		var vert_damping: float = -state.linear_velocity.y * 50.0
+		state.apply_central_force(Vector3.UP * vert_damping)
+
+	state.apply_torque(Vector3(pitch_up_torque, 0, 0))
+
+	# Store k for debug
+	if speed > 0.5:
+		k = (omega * chord_length) / speed
+
+	# Clamp thrust to reasonable value
+	thrust = minf(thrust, mass * GRAVITY * 0.5)  # Max 0.5g
+	debug_thrust = thrust  # Store for logging
+
+	# ========================================
+	# 3. APPLY FORCES
+	# ========================================
+	# Thrust in world-space forward direction (negative Z)
+	# Using world-space prevents pitch feedback loop
+	var forward_dir: Vector3 = Vector3(0, 0, -1)
+	state.apply_central_force(forward_dir * thrust)
+
+	# Rider weight - DISABLED for now, causes pitch instability
+	# TODO: Implement proper pitch control through foil angle changes instead
+	#var weight_shift: float = 0.08 * sin(pump_phase)
+	#var rider_weight: float = rider_mass_kg * GRAVITY * 0.2
+	#var force_point: Vector3 = Vector3(0, 0, rider_base_offset_z + weight_shift)
+	#var local_down: Vector3 = -global_transform.basis.y
+	#state.apply_force(local_down * rider_weight, force_point)
+
+	# Debug output (every 37 frames to avoid phase sync)
+	if _auto_pump_test and _frame_count % 37 == 0:
+		var state_str: String = "EXT" if pump_state == PumpState.EXTEND else "FLX"
+		print("[PUMP] %s phase=%.0f° heave=%.2fm thrust=%.0fN k=%.2f | y=%.2f spd=%.1fm/s" % [
+			state_str,
+			rad_to_deg(pump_phase),
+			rider_heave_pos,
+			thrust,
+			k,
+			global_position.y,
+			speed
+		])
+
+	# Autopump: restart cycle
+	if _auto_pump_test and pump_state == PumpState.IDLE:
+		pump_state = PumpState.EXTEND
 
 
 
@@ -523,19 +764,22 @@ func _calculate_foil_forces(state: PhysicsDirectBodyState3D, local_pos: Vector3,
 
 func _update_state(total_lift: float, speed: float) -> void:
 	var total_weight: float = mass * GRAVITY
+	var is_pumping: bool = pump_state != PumpState.IDLE or _auto_pump_test
 
 	match current_state:
 		BoardState.DISPLACEMENT:
-			# Transition to FOILING
 			if total_lift > 0.95 * total_weight and speed > takeoff_speed_mps and debug_foil_depth > 0.05:
 				current_state = BoardState.FOILING
 				linear_damp = linear_damp_foiling
+			elif is_pumping:
+				linear_damp = linear_damp_pumping
+			else:
+				linear_damp = linear_damp_displacement
 
 		BoardState.FOILING:
-			# Transition back to DISPLACEMENT
 			if total_lift < 0.7 * total_weight or debug_is_stall or debug_foil_depth <= 0:
 				current_state = BoardState.DISPLACEMENT
-				linear_damp = linear_damp_displacement
+				linear_damp = linear_damp_pumping if is_pumping else linear_damp_displacement
 
 
 func _apply_hull_drag(state: PhysicsDirectBodyState3D) -> void:
@@ -585,6 +829,11 @@ func _apply_steering(state: PhysicsDirectBodyState3D) -> void:
 
 
 func _handle_input(delta: float) -> void:
+	# Restart with R
+	if Input.is_action_just_pressed("restart"):
+		_restart()
+		return
+
 	# Toggle autopump with P
 	if Input.is_action_just_pressed("toggle_autopump"):
 		_auto_pump_test = not _auto_pump_test
@@ -595,35 +844,100 @@ func _handle_input(delta: float) -> void:
 	rider_base_offset_z += pitch_input * pitch_trim_speed * delta
 	rider_base_offset_z = clampf(rider_base_offset_z, -0.3, 0.3)  # Limit trim range
 
-	# Manual pump with 8/9 keys
+	# Manual pump with SPACE key - player controls rhythm
+	# Each press toggles between EXTEND and FLEX phase
+	if Input.is_action_just_pressed("pump"):
+		_record_pump_interval()
+		_update_rhythm_quality()
+
+		# Toggle between EXTEND and FLEX
+		# Phase will animate toward target in _apply_heave_pump()
+		if pump_state == PumpState.EXTEND:
+			pump_state = PumpState.FLEX
+		else:
+			pump_state = PumpState.EXTEND
+
+
+func _restart() -> void:
+	# Reset position and rotation
+	position = _initial_position
+	rotation = _initial_rotation
+
+	# Reset velocities
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+
+	# Reset pump state
+	pump_state = PumpState.IDLE
+	pump_phase = 0.0
+	pump_pitch_offset = 0.0
+	rider_heave_pos = 0.0
+	rider_heave_vel = 0.0
+	pump_cycle_time = 0.0
+
+	# Reset rhythm tracking
+	last_pump_time = 0.0
+	pump_intervals.clear()
+	rhythm_quality = 0.5
+
+	# Reset state
+	current_state = BoardState.DISPLACEMENT
+
+	# Reset debug values
+	debug_speed_kmh = 0.0
+	debug_pitch_deg = 0.0
+	debug_aoa_deg = 0.0
+	debug_lift_ratio = 0.0
+	debug_foil_depth = 0.0
+	debug_is_stall = false
+	debug_is_vent = false
+	debug_thrust = 0.0
+
+	print("[RESTART] Board reset to initial position")
+
+
+func _record_pump_interval() -> void:
 	var current_time: float = Time.get_ticks_msec() / 1000.0
 
-	if Input.is_action_just_pressed("pump_forward"):
-		if _last_pump_key == "back":
-			# Calculate frequency from half-cycle time
-			var half_cycle_time: float = current_time - _last_pump_time
-			if half_cycle_time > 0.1 and half_cycle_time < 2.0:
-				_manual_pump_frequency = 0.5 / half_cycle_time  # Full cycle = 2 half cycles
-				_manual_pump_active = true
-				print("[PUMP] Manual freq: %.2f Hz" % _manual_pump_frequency)
-		_last_pump_key = "forward"
-		_last_pump_time = current_time
-		rider_base_offset_z = 0.15  # Rider forward -> nose down
+	if last_pump_time > 0.0:
+		var interval: float = current_time - last_pump_time
+		# Only record reasonable intervals (0.3s to 3s = 0.33Hz to 3.3Hz)
+		if interval > 0.3 and interval < 3.0:
+			pump_intervals.append(interval)
+			# Keep only last 6 intervals
+			while pump_intervals.size() > 6:
+				pump_intervals.remove_at(0)
 
-	if Input.is_action_just_pressed("pump_back"):
-		if _last_pump_key == "forward":
-			var half_cycle_time: float = current_time - _last_pump_time
-			if half_cycle_time > 0.1 and half_cycle_time < 2.0:
-				_manual_pump_frequency = 0.5 / half_cycle_time
-				_manual_pump_active = true
-				print("[PUMP] Manual freq: %.2f Hz" % _manual_pump_frequency)
-		_last_pump_key = "back"
-		_last_pump_time = current_time
-		rider_base_offset_z = -0.15  # Rider back -> nose up
+	last_pump_time = current_time
 
-	# Timeout: if no key for 1 second, deactivate manual pump
-	if current_time - _last_pump_time > 1.0:
-		_manual_pump_active = false
+
+func _update_rhythm_quality() -> void:
+	if pump_intervals.size() < 2:
+		rhythm_quality = 0.5  # Neutral quality with insufficient data
+		return
+
+	# Calculate average frequency from intervals
+	var sum: float = 0.0
+	for interval in pump_intervals:
+		sum += interval
+	var avg_interval: float = sum / pump_intervals.size()
+	var avg_freq: float = 1.0 / avg_interval
+
+	# Calculate frequency error from optimal
+	var freq_error: float = absf(avg_freq - optimal_pump_freq_hz)
+
+	# Gaussian quality function: quality = exp(-(error/tolerance)²)
+	# At optimal frequency: quality = 1.0
+	# At tolerance boundary: quality ≈ 0.37
+	var normalized_error: float = freq_error / freq_tolerance_hz
+	rhythm_quality = exp(-normalized_error * normalized_error)
+
+	# Scale to useful range: 0.6 (bad rhythm) to 1.2 (great rhythm)
+	rhythm_quality = 0.6 + rhythm_quality * 0.6
+
+	# Debug output
+	if _frame_count % 30 == 0:
+		print("[RHYTHM] freq=%.2f Hz (opt=%.2f) quality=%.2f" % [avg_freq, optimal_pump_freq_hz, rhythm_quality])
 
 
 # ========================
@@ -631,17 +945,36 @@ func _handle_input(delta: float) -> void:
 # ========================
 
 func get_debug_info() -> Dictionary:
+	# Calculate current pump frequency from intervals
+	var current_freq: float = 0.0
+	if pump_intervals.size() > 0:
+		var sum: float = 0.0
+		for interval in pump_intervals:
+			sum += interval
+		current_freq = pump_intervals.size() / sum
+
+	# Get pump state as string
+	var pump_state_str: String = "IDLE"
+	match pump_state:
+		PumpState.EXTEND: pump_state_str = "EXTEND"
+		PumpState.FLEX: pump_state_str = "FLEX"
+
 	return {
 		"speed_kmh": debug_speed_kmh,
 		"pitch_deg": debug_pitch_deg,
 		"aoa_deg": debug_aoa_deg,
-		"pump_freq_hz": pump_frequency_hz,
-		"manual_pump_freq_hz": _manual_pump_frequency,
+		"optimal_freq_hz": optimal_pump_freq_hz,
+		"current_freq_hz": current_freq,
+		"rhythm_quality": rhythm_quality,
+		"pump_state": pump_state_str,
+		"heave_pos_cm": rider_heave_pos * 100.0,
 		"lift_ratio": debug_lift_ratio,
 		"foil_depth_m": debug_foil_depth,
-		"rider_offset_cm": current_rider_offset_z * 100.0,
 		"rider_base_cm": rider_base_offset_z * 100.0,
 		"is_foiling": current_state == BoardState.FOILING,
 		"is_stall": debug_is_stall,
-		"is_vent": debug_is_vent
+		"is_vent": debug_is_vent,
+		"is_autopump": _auto_pump_test,
+		"pump_phase_deg": rad_to_deg(pump_phase),
+		"pitch_offset_deg": rad_to_deg(pump_pitch_offset)
 	}
