@@ -69,7 +69,8 @@ extends RigidBody3D
 
 @onready var foil_front_point: Marker3D = $FoilFrontPoint
 @onready var foil_stab_point: Marker3D = $FoilStabPoint
-@onready var rider_mesh: MeshInstance3D = $RiderMesh
+@onready var rider_mesh: Node3D = $RiderMesh
+@onready var rider_anim: AnimationPlayer = $RiderMesh/AnimationPlayer
 
 # ========================
 # State Variables
@@ -99,8 +100,8 @@ var rhythm_quality: float = 0.5        # 0.0-1.0, how well timed the pumps are
 # Legacy trim (still used for W/S pitch adjustment)
 var rider_base_offset_z: float = -0.30  # Base trim: rider slightly back for nose-up tendency
 
-# Store initial rider Y position (from scene file)
-var _rider_base_y: float = 0.55
+# Store initial rider Y position (feet on board)
+var _rider_base_y: float = 0.15
 
 # Debug info
 var debug_speed_kmh: float = 0.0
@@ -166,15 +167,36 @@ func _ready() -> void:
 	])
 	print("[FOIL] Weight: %.1f N, Buoyancy/Weight ratio: %.2f" % [weight_N, total_buoyancy_N / weight_N])
 
+	# Debug: Check rider animation setup
+	if rider_anim:
+		print("[RIDER] AnimationPlayer found at: ", rider_anim.get_path())
+		print("[RIDER] Animations: ", rider_anim.get_animation_list())
+	else:
+		print("[RIDER] WARNING: No AnimationPlayer found at $RiderMesh/AnimationPlayer")
+		# Try to find AnimationPlayer anywhere in RiderMesh
+		if rider_mesh:
+			print("[RIDER] RiderMesh children: ")
+			for child in rider_mesh.get_children():
+				print("  - ", child.name, " (", child.get_class(), ")")
+				for subchild in child.get_children():
+					print("    - ", subchild.name, " (", subchild.get_class(), ")")
+
 
 func _physics_process(delta: float) -> void:
 	_handle_input(delta)
 
-	# Update rider mesh position to visualize heave movement (vertical)
-	# Heave now ranges from 0 (FLEX/crouch) to 0.50m (EXTEND/standing tall)
-	# So rider position ranges from base (0.55m) to extended (1.05m)
+	# Rider Y position is now fixed - the squat animation handles the visual movement
 	if rider_mesh:
-		rider_mesh.position.y = _rider_base_y + rider_heave_pos
+		rider_mesh.position.y = _rider_base_y
+
+	# Update rider squat animation based on pump phase
+	# EXTEND (sin=+1, standing) -> animation at start (0)
+	# FLEX (sin=-1, crouching) -> animation at halfway point (50%)
+	if rider_anim and rider_anim.has_animation("mixamo_com"):
+		var anim_length: float = rider_anim.get_animation("mixamo_com").length
+		var anim_position: float = (1.0 - sin(pump_phase)) / 2.0 * anim_length * 0.5
+		rider_anim.play("mixamo_com")
+		rider_anim.seek(anim_position, true)
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:

@@ -1,23 +1,12 @@
-[gd_scene load_steps=10 format=3 uid="uid://bx3q9k2m7r8n5"]
+[gd_scene load_steps=9 format=3 uid="uid://bx3q9k2m7r8n5"]
 
 [ext_resource type="Script" path="res://scripts/foil_board.gd" id="1_board"]
 [ext_resource type="Script" path="res://scripts/debug_hud.gd" id="2_hud"]
+[ext_resource type="PackedScene" path="res://doll_squat.fbx" id="3_surfer"]
+[ext_resource type="PackedScene" path="res://surfboard.glb" id="4_board"]
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_board"]
 size = Vector3(0.48, 0.09, 1.42)
-
-[sub_resource type="BoxMesh" id="BoxMesh_board"]
-size = Vector3(0.48, 0.09, 1.42)
-
-[sub_resource type="StandardMaterial3D" id="Material_board"]
-albedo_color = Color(0.9, 0.9, 0.85, 1)
-
-[sub_resource type="CapsuleMesh" id="CapsuleMesh_rider"]
-radius = 0.15
-height = 1.0
-
-[sub_resource type="StandardMaterial3D" id="Material_rider"]
-albedo_color = Color(0.2, 0.3, 0.8, 1)
 
 [sub_resource type="CylinderMesh" id="CylinderMesh_mast"]
 top_radius = 0.02
@@ -26,6 +15,11 @@ height = 0.61
 
 [sub_resource type="BoxMesh" id="BoxMesh_wing"]
 size = Vector3(0.8, 0.02, 0.15)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_fuselage"]
+top_radius = 0.015
+bottom_radius = 0.015
+height = 0.39
 
 [sub_resource type="StandardMaterial3D" id="Material_foil"]
 albedo_color = Color(0.1, 0.1, 0.1, 1)
@@ -37,18 +31,21 @@ script = ExtResource("1_board")
 [node name="CollisionShape3D" type="CollisionShape3D" parent="."]
 shape = SubResource("BoxShape3D_board")
 
-[node name="BoardMesh" type="MeshInstance3D" parent="."]
-mesh = SubResource("BoxMesh_board")
-surface_material_override/0 = SubResource("Material_board")
+[node name="BoardMesh" parent="." instance=ExtResource("4_board")]
+transform = Transform3D(0.01, 0, 0, 0, 0, 0.01, 0, -0.01, 0, 0.704, 0.239, 1.630)
 
-[node name="RiderMesh" type="MeshInstance3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.55, 0)
-mesh = SubResource("CapsuleMesh_rider")
-surface_material_override/0 = SubResource("Material_rider")
+[node name="RiderMesh" parent="." instance=ExtResource("3_surfer")]
+transform = Transform3D(0, 0, 1, 0, 1, 0, -1, 0, 0, 0, 0.30, 0)
+visible = true
 
 [node name="FoilMast" type="MeshInstance3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.305, -0.15)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.305, 0)
 mesh = SubResource("CylinderMesh_mast")
+surface_material_override/0 = SubResource("Material_foil")
+
+[node name="FoilFuselage" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0, -1, 0, 1, 0, 0, -0.61, 0.045)
+mesh = SubResource("CylinderMesh_fuselage")
 surface_material_override/0 = SubResource("Material_foil")
 
 [node name="FrontWingMesh" type="MeshInstance3D" parent="."]
@@ -89,13 +86,17 @@ text = "Pitch: 0.0 deg"
 layout_mode = 2
 text = "AoA: 0.0 deg"
 
-[node name="FreqLabel" type="Label" parent="DebugHUD/VBoxContainer"]
+[node name="PumpStateLabel" type="Label" parent="DebugHUD/VBoxContainer"]
 layout_mode = 2
-text = "Pump Freq: 0.0 Hz"
+text = "Pump: IDLE [SPACE]"
 
-[node name="ManualFreqLabel" type="Label" parent="DebugHUD/VBoxContainer"]
+[node name="RhythmLabel" type="Label" parent="DebugHUD/VBoxContainer"]
 layout_mode = 2
-text = "Manual: 0.00 Hz [8←→9]"
+text = "Rhythm: 0.00 Hz (opt 1.3) ---"
+
+[node name="HeaveLabel" type="Label" parent="DebugHUD/VBoxContainer"]
+layout_mode = 2
+text = "Heave: 0 cm ---"
 
 [node name="LiftRatioLabel" type="Label" parent="DebugHUD/VBoxContainer"]
 layout_mode = 2
@@ -105,13 +106,9 @@ text = "Lift/Weight: 0.0"
 layout_mode = 2
 text = "Foil Depth: 0.0 m"
 
-[node name="RiderPosLabel" type="Label" parent="DebugHUD/VBoxContainer"]
+[node name="TrimLabel" type="Label" parent="DebugHUD/VBoxContainer"]
 layout_mode = 2
-text = "Rider: 0 cm"
-
-[node name="RiderBaseLabel" type="Label" parent="DebugHUD/VBoxContainer"]
-layout_mode = 2
-text = "Trim: 0 cm"
+text = "Trim: 0 cm [W/S]"
 
 [node name="FlagsLabel" type="Label" parent="DebugHUD/VBoxContainer"]
 layout_mode = 2
