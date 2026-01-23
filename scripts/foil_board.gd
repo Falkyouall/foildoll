@@ -14,7 +14,7 @@ extends RigidBody3D
 @export_group("Front Wing: Balance 1300")
 @export var foil_area_m2: float = 0.13           # 1300 cm²
 @export var foil_AR: float = 5.0                 # Medium AR für Stabilität
-@export var foil_cd0: float = 0.015              # Typisch für Hybrid-Carbon Foil
+@export var foil_cd0: float = 0.020              # Kompromiss: genug für Bremsen, nicht zu viel für Aufbau
 
 @export_group("Stabilizer: Balance 240")
 @export var stab_area_m2: float = 0.035          # Increased for stability (350 cm²)
@@ -40,9 +40,9 @@ extends RigidBody3D
 @export var takeoff_speed_mps: float = 3.5       # 12-16 km/h target (physics.md)
 
 @export_group("Damping")
-@export var linear_damp_displacement: float = 1.0
-@export var linear_damp_foiling: float = 0.05
-@export var linear_damp_pumping: float = 0.3  # Reduced damping when actively pumping
+@export var linear_damp_displacement: float = 1.0   # Original
+@export var linear_damp_foiling: float = 0.01       # Leicht reduziert (war 0.05)
+@export var linear_damp_pumping: float = 0.05       # Niedrig für guten Pump-Aufbau
 @export var angular_damp_value: float = 0.8
 
 @export_group("Water")
@@ -58,6 +58,10 @@ extends RigidBody3D
 @export_group("Mast & Foil Geometry")
 @export var mast_height_m: float = 0.61          # 24" Mast
 @export var fuselage_length_m: float = 0.39      # 39 cm Fuselage
+@export var mast_drag_cd: float = 0.015          # Mast Widerstandsbeiwert
+@export var mast_frontal_area_m2: float = 0.03   # 61cm × 5cm
+@export var fuselage_drag_cd: float = 0.02       # Fuselage Widerstandsbeiwert
+@export var fuselage_frontal_area_m2: float = 0.012  # 39cm × 3cm
 
 @export_group("Steering")
 @export var pitch_trim_speed: float = 0.8   # How fast W/S shifts rider base position
@@ -252,10 +256,10 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var foil_result: Dictionary = _calculate_foil_forces(state, foil_front_point.position, foil_area_m2, foil_AR, foil_cd0, 0.0)
 	var stab_result: Dictionary = _calculate_foil_forces(state, foil_stab_point.position, stab_area_m2, stab_AR, foil_cd0, deg_to_rad(stab_angle_deg))
 
-	# Apply foil forces
-	if foil_result.lift > 0:
+	# Apply foil forces (drag always applies when foil is in water)
+	if foil_result.drag > 0:
 		state.apply_force(foil_result.force, foil_front_point.position)
-	if stab_result.lift > 0:
+	if stab_result.drag > 0:
 		state.apply_force(stab_result.force, foil_stab_point.position)
 
 	# Update debug values
@@ -279,7 +283,12 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_apply_hull_drag(state)
 
 	# ================
-	# 6. Steering
+	# 6. Mast & Fuselage Drag
+	# ================
+	_apply_mast_drag(state)
+
+	# ================
+	# 7. Steering
 	# ================
 	_apply_steering(state)
 
@@ -841,6 +850,38 @@ func _apply_hull_drag(state: PhysicsDirectBodyState3D) -> void:
 			drag_force,
 			speed
 		])
+
+
+func _apply_mast_drag(state: PhysicsDirectBodyState3D) -> void:
+	var velocity: Vector3 = state.linear_velocity
+	var speed: float = velocity.length()
+	if speed < 0.1:
+		return
+
+	# Mast depth: from board bottom to foil
+	var board_y: float = global_position.y
+	var mast_bottom_y: float = board_y - mast_height_m
+
+	# How much of mast is submerged (0-1)
+	var mast_submerged: float = clampf((WATER_Y - mast_bottom_y) / mast_height_m, 0.0, 1.0)
+
+	if mast_submerged < 0.01:
+		return
+
+	# Dynamic pressure
+	var q: float = 0.5 * water_density * speed * speed
+
+	# Mast drag (proportional to submerged length)
+	var mast_drag: float = q * mast_frontal_area_m2 * mast_drag_cd * mast_submerged
+
+	# Fuselage drag (only when foil is submerged)
+	var foil_submerged: float = clampf((WATER_Y - mast_bottom_y) / 0.1, 0.0, 1.0)
+	var fuselage_drag: float = q * fuselage_frontal_area_m2 * fuselage_drag_cd * foil_submerged
+
+	var total_drag: float = mast_drag + fuselage_drag
+	var drag_direction: Vector3 = -velocity.normalized()
+
+	state.apply_central_force(drag_direction * total_drag)
 
 
 func _apply_steering(state: PhysicsDirectBodyState3D) -> void:
